@@ -4,11 +4,47 @@
 
 **拍一段桌面实景，空手放下一根想象中的树枝。** 当手指再次靠近，叶片收拢，沿着枝条躲开。等手撤走，两端一起舒展开来。
 
-这是给 Codex 等能看视频帧、读写文件并运行命令的智能体使用的 Skill。你提供一条实拍，智能体负责量手势、跟踪镜头、在 Blender 里建模、用 Cycles 渲染，再把枝叶和投影合回你的桌面。上图是拍摄构图示意。
+**[下载豆包工作版 · branch-revival-cycles.zip](https://github.com/KyrieAI-Lab/branch-revival/releases/latest/download/branch-revival-cycles.zip)**　·　[下载 Codex 版](https://github.com/KyrieAI-Lab/branch-revival/releases/latest/download/branch-revival.zip)　·　[版本记录](https://github.com/KyrieAI-Lab/branch-revival/releases)
 
-[**下载可安装的 ZIP**](https://github.com/KyrieAI-Lab/branch-revival/releases/latest/download/branch-revival.zip)　·　[版本记录](https://github.com/KyrieAI-Lab/branch-revival/releases)　·　[制作原理](#它怎样把树枝放到桌上)
+你只需拍一条空手视频。Skill 跟踪手势和镜头运动，在 Blender 里生成树枝、树皮、苔藓与蕨叶，用 Cycles 逐帧渲染，再把枝叶和接触阴影合回实景。上图是拍摄示意，纸张可换成桌垫、硬皮书或有纹理的裸桌。
 
-## 第一步　装好 Skill
+## 豆包工作版
+
+1. **安装**　下载上方的 `branch-revival-cycles.zip`，将整个 ZIP 作为自定义 Skill 导入。压缩包根目录就是 `SKILL.md`。请使用能读取附件、执行 Python 并启动本机 Blender 的工作环境。
+2. **拍摄**　手机横拍 16∶9，建议 1080p、30 fps，一镜到底拍 10～12 秒。前半秒留空，两指虚捏一根枝条，约第 1.4 秒轻放、松手、抬走。第 3 秒掌心朝上靠近，手指轻收再退开。然后对着落点向右绕一小段弧线，再缓缓带回，最后停稳一秒。
+3. **出片**　把原视频发给豆包工作，复制下面这句话。
+
+> 用「枯木逢春 · Blender 实渲」把这段实拍做成同款，保留我的手势和运镜，松手后让枯枝长出茂密的嫩叶，手靠近时让叶簇沿枝躲开再慢慢折返，用 Blender 建模、Cycles 逐帧渲染，只给我约十秒的纯展示视频。
+
+成片为 **9.43 秒的无声 MP4**，1920×1080、30 fps，共 283 帧，无字幕、片头或水印。原片至少需要 9.44 秒，支持 MP4 和 MOV。尽量让桌沿或桌垫边缘留在画面里。裸桌的透视由纹理与手指落点估算，强反光、剧烈晃动和大幅变焦会影响贴合。
+
+<details>
+<summary>运行环境、手动执行与试渲</summary>
+
+需要 Python 3.10+、[Python 依赖](skills/branch-revival-cycles/requirements.txt) 和 Blender 4.5 LTS 或兼容的 5.x 版本。渲染可以用 CPU 或支持的 GPU。安装包不含 Blender 或云算力，逐帧渲染用时取决于设备。仅能聊天、无法运行程序的环境不能完成渲染。
+
+在仓库根目录，使用独立的 Python 环境运行以下命令。将 `input.mp4` 换成自己的实拍路径，每段新素材使用单独的空工作目录。
+
+```sh
+python -m pip install -r skills/branch-revival-cycles/requirements.txt
+python skills/branch-revival-cycles/scripts/revive.py "input.mp4" --work "work/shot01" --output "output/枯木逢春.mp4"
+```
+
+若找不到 Blender，在命令末尾加 `--blender "程序绝对路径"`。只测运镜和手势时加 `--measure`。试渲可另用以下命令，按测得的落枝时刻调整帧号。
+
+```sh
+python skills/branch-revival-cycles/scripts/revive.py "input.mp4" --work "work/shot01" --preview --frames 42-46 --samples 4 --output "output/落枝试渲.mp4"
+```
+
+若渲染被中断，等原进程退出后，复用同一条命令和工作目录即可续渲。输出文件名需尚未使用。更多参数见 [豆包工作版执行说明](skills/branch-revival-cycles/SKILL.md)。
+
+</details>
+
+## Codex 版
+
+适合希望先审看关键帧、调整标定或分开安排本机与远程渲染的用户。以下步骤对应 `branch-revival.zip`。
+
+### 第一步　装好 Skill
 
 把下面这句话发给 Codex。
 
@@ -16,9 +52,9 @@
 请用 $skill-installer 安装 https://github.com/KyrieAI-Lab/branch-revival/tree/main/skills/branch-revival
 ```
 
-也可以解压上方的安装包，把里面的 `branch-revival` 文件夹放进 `$CODEX_HOME/skills/`，默认位置是 `~/.codex/skills/`。放好后应能直接找到 `skills/branch-revival/SKILL.md`。下一轮对话即可调用。
+也可以解压 [Codex 版安装包](https://github.com/KyrieAI-Lab/branch-revival/releases/latest/download/branch-revival.zip)，把里面的 `branch-revival` 文件夹放进 `$CODEX_HOME/skills/`，默认位置是 `~/.codex/skills/`。放好后应能直接找到 `skills/branch-revival/SKILL.md`。下一轮对话即可调用。
 
-## 第二步　拍一条就够
+### 第二步　拍一条就够
 
 横屏 16∶9，建议 1080p 或更高、30 帧每秒。手机固定好，找一处柔和的侧光，横放一张 A4 白纸，四角尽量完整。纸和桌面有一点颜色差更容易定位。**不用真树枝，不用绿幕，不用准备模型。**
 
@@ -32,7 +68,7 @@
 
 时间是拍摄提示。早一点或晚一点都能按实拍调整。已有素材也可以直接发给智能体检查。没有落枝手势时，可以让枯枝从第一帧就躺在桌上。
 
-## 第三步　发视频，说一句
+### 第三步　发视频，说一句
 
 > 请用 $branch-revival 把这段实拍做成枯木逢春。让叶片跟着我的手势收拢、沿枝躲开，再慢慢折返。先给我看落枝和停稳图、原速躲闪小样，确认后再出高码率 1080p 成片。
 
@@ -40,7 +76,7 @@
 
 默认输出约 **9.43 秒**的横屏 MP4，1920×1080、30 fps、BT.709 SDR、无声。可以另配自己有权使用的音轨。需要 4K 时建议用 4K 原片并预留更多算力。
 
-## 开始前需要什么
+### 开始前需要什么
 
 拍摄者只需提供实拍。执行制作的电脑或已授权的渲染端还需要下列工具。可以让智能体先检查环境。
 
@@ -50,7 +86,7 @@
 
 手指挡住落点、手机剧烈摇晃、纸角长时间出画、强烈反光或大幅变焦都会增加返修。智能体需要实际审看原速小样，必要时修正追踪和手部遮罩。
 
-## 它怎样把树枝放到桌上
+### 它怎样把树枝放到桌上
 
 1. **看懂动作**　从实拍选出连续片段，通过纸面矩形解算相机。智能体核对纸角和指缝，再用光流补齐运镜。植物的节奏随手势调整，原视频保持原速。
 2. **生成几何**　场景脚本生成枝干、开裂树皮、木质断面、苔垫、蕨叶和新梢。叶簇沿树干收放、移动和折返，运动模糊与焦点跟着镜头变化。
@@ -76,4 +112,4 @@ python tests/check_movie.py
 
 ## 许可
 
-[MIT](LICENSE) · KyrieAI-Lab。仓库提供原创场景脚本、制作流程和测试代码。请使用自己拍摄或有权使用的素材。
+[MIT](LICENSE) · KyrieAI-Lab。本项目的场景脚本、制作流程和测试代码按 MIT 许可开源。Blender 和第三方依赖适用各自的许可。请使用自己拍摄或有权使用的素材。

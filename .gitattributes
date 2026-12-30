@@ -3,3 +3,6 @@
 *.md text eol=lf
 *.yaml text eol=lf
 *.svg text eol=lf
+*.png binary
+# Preserve the exact Blender scene source shipped in the installable ZIP.
+skills/branch-revival-cycles/scripts/tree.py -text !eol whitespace=cr-at-eol,blank-at-eol,blank-at-eof,space-before-tab

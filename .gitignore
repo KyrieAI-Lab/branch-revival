@@ -17,6 +17,7 @@ scratch/
 *.jpg
 *.jpeg
 *.png
+!skills/branch-revival-cycles/assets/icon.png
 *.webp
 *.exr
 *.blend*
