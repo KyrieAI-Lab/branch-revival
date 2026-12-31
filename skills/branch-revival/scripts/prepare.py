@@ -1,4 +1,4 @@
-"""Prepare a 30 fps desk shot. No network or cloud credentials required."""
+"""Calibrate a desk shot and animate the camera and branch at 30 fps."""
 
 import argparse, json, subprocess as sp
 from pathlib import Path

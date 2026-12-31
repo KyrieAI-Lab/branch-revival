@@ -708,6 +708,32 @@ def grid(count, rows, cols):
 bark_plates()
 
 
+def grip_knot():
+    # Carry bark splinters and the forks through the same local deformation.
+    # The irregularity gives both pads a continuous contact patch.
+    mid = int(np.linalg.norm(line - pivot, axis=1).argmin())
+    tangent = line[mid + 24] - line[mid - 24]
+    tangent /= np.linalg.norm(tangent)
+    for obj in woodcol.objects:
+        if obj.type != "MESH":
+            continue
+        xyz = np.empty(len(obj.data.vertices)*3, "f")
+        obj.data.vertices.foreach_get("co", xyz)
+        p = xyz.reshape(-1, 3)
+        s = (p - pivot) @ tangent
+        radial = p - pivot - s[:, None] * tangent
+        shape = np.exp(-((s - .007)/.103)**4)
+        shape *= np.clip((.121 - np.linalg.norm(radial, axis=1))/.058, 0, 1)
+        offset = (radial * [.13, .255, .22] + [0, -.0015, .0004]) * shape[:, None]
+        offset[:, 2] = np.maximum(np.minimum(0, .0001 - p[:, 2]), offset[:, 2])
+        p += offset
+        obj.data.vertices.foreach_set("co", xyz)
+        obj.data.update()
+
+
+grip_knot()
+
+
 def mkplane(name, size, height, mat):
     o = mesh(
         name,
@@ -760,8 +786,23 @@ cam.data.clip_end = 90
 cam.data.dof.use_dof = False
 
 
+def lens_pose(frame):
+    # Apply the fitted similarity to the camera before ray tracing. This
+    # keeps both passes registered even if the base briefly crosses an edge.
+    pose = mat4(data["camera"][frame])
+    if "surface_lock" not in data:
+        return pose
+    correction = np.asarray(data["surface_lock"][frame])
+    u, v = correction[:2, 0]
+    cx, cy, _ = correction @ [480., 270., 1.]
+    cam.data.lens = 36 * F * np.hypot(u, v) / 960
+    cam.data.shift_x = (480 - cx)/960
+    cam.data.shift_y = (cy - 270)/960
+    return pose @ Matrix.Rotation(float(np.arctan2(v,u)),4,'Z')
+
+
 def position(frame):
-    cam.matrix_world = mat4(data["camera"][frame])
+    cam.matrix_world = lens_pose(frame)
     root.matrix_world = mat4(data["twig"][frame]) @ Matrix.Scale(scale0, 4)
     root.hide_render = frame < entry
 
@@ -829,7 +870,9 @@ def crop(frame, thin=False):
     xyz = world @ A[:3, :3].T + A[:3, 3]
     if xyz[:, 2].max() > -0.06:
         return full
-    xy = xyz[:, :2] / (-xyz[:, 2:]) * [F, -F] + [480, 270]
+    f = cam.data.lens * 960 / 36
+    center = [480 - 960*cam.data.shift_x, 270 + 960*cam.data.shift_y]
+    xy = xyz[:, :2] / (-xyz[:, 2:]) * [f, -f] + center
     base = np.array([960, 540])
     lo = np.clip(np.floor((xy.min(0) - 55.0) / 8.0) * 8, 0, base).astype(int)
     hi = np.clip(np.ceil((xy.max(0) + 55.0) / 8.0) * 8, 0, base).astype(int)
@@ -1973,9 +2016,12 @@ def bind():
         obj.rotation_mode = "QUATERNION"
         past = None
         for f, k in enumerate(track):
-            if obj == root and f > data["land"] + 13:
+            if obj == root and f > data["land"]:
                 break
-            a = mat4(k)
+            a = lens_pose(f) if obj == cam else mat4(k)
+            if obj == cam and "surface_lock" in data:
+                for path in ("lens", "shift_x", "shift_y"):
+                    cam.data.keyframe_insert(path, frame=f+1)
             rot = a.to_quaternion()
             if past is not None and rot.dot(past) < 0:
                 rot.negate()
@@ -2041,7 +2087,7 @@ def optics(f):
     # 0.1 m scale. Motion blur includes the real hand-induced movement of the twig.
     d = cam.data.dof
     d.use_dof = bool(int(os.getenv("SPRING_LENS", "1")))
-    d.aperture_fstop = float(os.getenv("SPRING_FSTOP", "3.8"))
+    d.aperture_fstop = float(os.getenv("SPRING_FSTOP", "5.3"))
     d.aperture_blades = 8
     d.aperture_rotation = 0.2
     d.focus_distance = max(
@@ -2281,7 +2327,7 @@ def action():
         threshold=sc.cycles.adaptive_threshold,
         minimum=sc.cycles.adaptive_min_samples,
         lens=int(os.getenv("SPRING_LENS", "1")),
-        fstop=float(os.getenv("SPRING_FSTOP", "3.8")),
+        fstop=float(os.getenv("SPRING_FSTOP", "5.3")),
         blur=int(os.getenv("SPRING_BLUR", "1")),
         deform=int(os.getenv("SPRING_DEFORM", "1")),
     )
@@ -2315,6 +2361,7 @@ def action():
             if o.type == "MESH" and not o.hide_render and not o.is_shadow_catcher
         ]
         geo_info = dict(
+            plant_groups=len(showing),
             meshes=len(meshes),
             vertices=sum(len(m.vertices) for m in meshes),
             polygons=sum(len(m.polygons) for m in meshes),

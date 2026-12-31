@@ -1,4 +1,4 @@
-"""Prepare a 30 fps desk shot. No network or cloud credentials required."""
+"""Calibrate a desk shot and animate the camera and branch at 30 fps."""
 
 import json
 
@@ -8,7 +8,9 @@ from scipy.interpolate import PchipInterpolator
 from scipy.spatial.transform import Rotation
 
 N = 283
-A4 = np.array([[-1.485, 1.05, 0], [1.485, 1.05, 0], [1.485, -1.05, 0], [-1.485, -1.05, 0]], np.float64)
+A4 = np.array(
+    [[-1.485, 1.05, 0], [1.485, 1.05, 0], [1.485, -1.05, 0], [-1.485, -1.05, 0]], np.float64
+)
 # A geometric construction plane for the mesh, independent of new footage.
 CARD = np.array(
     [[190.04058, 154.7408], [750.59345, 128.64634], [931.63874, 398.41512], [36.09591, 441.73113]],
@@ -22,8 +24,13 @@ def K(f):
 
 def solve(quad, f, plane=A4):
     a = np.array(quad, np.float64).reshape(4, 2)
-    if not cv2.isContourConvex(a.astype("f")) or cv2.contourArea(a.astype("f"), oriented=True) < 8000:
-        raise ValueError("The paper must run clockwise from the far left and be large enough to measure")
+    if (
+        not cv2.isContourConvex(a.astype("f"))
+        or cv2.contourArea(a.astype("f"), oriented=True) < 8000
+    ):
+        raise ValueError(
+            "The paper must run clockwise from the far left and be large enough to measure"
+        )
     flag, rv, tr = cv2.solvePnP(plane, a, K(f), None, flags=cv2.SOLVEPNP_ITERATIVE)
     if not flag:
         raise RuntimeError("Bad plane pose")
@@ -31,7 +38,9 @@ def solve(quad, f, plane=A4):
     p = -r.T @ tr[:, 0]
     if p[2] <= 0:
         raise ValueError("Camera is below the desk. Check corner order.")
-    residual = np.linalg.norm(cv2.projectPoints(plane, rv, tr, K(f), None)[0].reshape(4, 2) - a, axis=1)
+    residual = np.linalg.norm(
+        cv2.projectPoints(plane, rv, tr, K(f), None)[0].reshape(4, 2) - a, axis=1
+    )
     return p, r.T @ np.diag([1.0, -1.0, -1.0]), residual
 
 
@@ -67,8 +76,8 @@ def motion(cfg):
     # Time-warp the plant and the optics, never resample the user's gesture.
     b = cfg.get("beats", {})
     names = ("land", "near", "peek", "far", "settle")
-    if set(b) - set(names):
-        raise ValueError("Unknown beat. Choose land, near, peek, far or settle")
+    if set(b) - set(names) - {"trigger"}:
+        raise ValueError("Unknown beat. Choose land, near, trigger, peek, far or settle")
     default = [42, 84, 121, 175, 247]
     keys = [int(b.get(n, v)) for n, v in zip(names, default)]
     start = int(cfg.get("entry", 15))
@@ -81,7 +90,18 @@ def motion(cfg):
     points = [(0, 0)]
     if start:
         points.append((start, 15))
-    points += list(zip(keys, default)) + [(N - 1, N - 1)]
+    if "trigger" in b:
+        trigger = int(b["trigger"])
+        if not keys[1] < trigger < keys[2] - 4:
+            raise ValueError("收指时刻应位于再次伸手和枝叶折返之间。")
+        # flora() has no live geometry through plant time 52. Hold the dry
+        # state through the last closing frame, then grow from the root.
+        onset = trigger + min(4, (keys[2] - trigger) // 3)
+        points += [(keys[0], 42), (keys[1], 47), (trigger, 52), (onset, 61)]
+        points += list(zip(keys[2:], default[2:]))
+    else:
+        points += list(zip(keys, default))
+    points.append((N - 1, N - 1))
     x, y = zip(*points)
     warp = PchipInterpolator(x, y)(np.arange(N)).clip(0.0, N - 1)
     assert np.all(np.diff(warp) > 0.0)
@@ -158,14 +178,21 @@ def trajectory(cfg):
                 raise ValueError("Each pinch key must be x,y,height_mm,tilt_degrees")
             x, y, lift, deg = pinch[frame]
             q = r @ Rotation.from_rotvec([0, 0, -np.deg2rad(deg)]).as_matrix() @ r.T @ q0
-            center = floor((p, r), [x, y], pivot[2] * scale + max(0, lift) / 100, f)
+            # Project the pinch onto the hand's depth, not the far tabletop.
+            # Otherwise an entrance from above makes a rigid twig grow longer
+            # as the hand lowers. Retain the lift as a clearance constraint.
+            depth = -((fulcrum - p) @ r)[2]
+            ray = r @ np.array([(x - 480) / f, (270 - y) / f, -1.0])
+            clearance = pivot[2] * scale + max(0, lift) / 100
+            travel = depth * (1 - 0.20 * np.clip(lift / 45, 0.0, 1.0))
+            if ray[2] < -0.001:
+                travel = min(travel, (clearance - p[2]) / ray[2])
+            if travel < 0.075:
+                raise ValueError("无法估计握点深度，请保留完整的入画和落枝动作。")
+            center = p + travel * ray
             off = center - q @ (pivot * scale)
-        elif not placed and frame < land + 10:
-            b = 0.0116 * np.exp(-0.45 * (frame - land)) * np.sin((frame - land) * 1.56)
-            q = Rotation.from_rotvec([-0.4 * b, -b, 0]).as_matrix() @ q0
-            off = fulcrum - q @ (pivot * scale)
-            off[2] += abs(b) * 0.53 * scale
         else:
+            # Only the camera and foliage can move after contact.
             q = q0
             off = baseoffset
         twig.append(pack(off, q))

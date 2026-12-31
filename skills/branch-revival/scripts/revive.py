@@ -110,12 +110,12 @@ def check_tools(args):
             )
     else:
         print(
-            "No local Blender on PATH. Set BLENDER, use --blender, or supply passes from an authorized renderer."
+            "Blender not found. Set BLENDER or specify the executable with --blender."
         )
     if missing:
         raise RuntimeError("Missing: " + ", ".join(missing))
     print(
-        "Local preparation and compositing tools are ready. Verify Cycles separately on the render host."
+        "Preparation and compositing tools are ready. Verify Cycles with a proof frame."
     )
 
 
@@ -336,7 +336,7 @@ def registration(work, args):
     guide(work, solution)
     dump(dest, solution)
     print("Use the guide to verify paper registration and contact.", dest)
-    print("Transfer for a remote render only if authorized:", HERE / "tree.py", dest)
+    print("Scene and calibration:", HERE / "tree.py", dest)
 
 
 def frame_groups(sol, stage):
@@ -464,13 +464,13 @@ def blender_command(args, work, tail):
     exe = try_blender(args.blender)
     if not exe:
         raise RuntimeError(
-            "Blender unavailable. Pass --blender PATH, or use --plan on a machine with a remote render host."
+            "Blender unavailable. Pass --blender PATH. Use --plan to list pending frames."
         )
     if tail[0] != "check":
         version = sp.check_output([exe, "--version"]).decode(errors="replace").splitlines()[0]
         if not re.search(r"\bBlender 4\.5\.", version):
             raise RuntimeError(
-                "Use Blender 4.5 LTS on the Cycles host for the shadow catcher compositor. Got "
+                "The shadow catcher compositor requires Blender 4.5 LTS. Got "
                 + version
             )
     return [
@@ -517,18 +517,18 @@ def render(work, args):
     if args.plan:
         print("Calibration signature:", sig)
         print(
-            "The render host needs only tree.py and capture.json in WORK. Copy them as binary files."
+            "Keep tree.py and capture.json unchanged in WORK for reproducible passes."
         )
         if todo:
             if args.device == "cpu":
-                print("Set SPRING_DEVICE=CPU on the render host before running this command.")
+                print("Set SPRING_DEVICE=CPU before running this command.")
             print(
                 "blender -b --factory-startup --disable-autoexec --python-exit-code 1 -P WORK/tree.py -- WORK",
                 " ".join(tail),
             )
         else:
             print("No Cycles job required.")
-        print("Return verified EXR, .paper.exr and .json triplets to", work / folder)
+        print("Pass directory for each .exr, .paper.exr and .json triplet", work / folder)
         print("Compose-only frames:", " ".join(intervals(edits)))
         return
     out = getattr(args, "output", None) or work / "results" / (folder + "-" + stage + ".mp4")

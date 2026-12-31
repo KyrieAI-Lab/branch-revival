@@ -16,7 +16,7 @@ def encoder():
         except ImportError:
             pass
     if not tool:
-        raise RuntimeError("本地还缺 FFmpeg。请安装 imageio-ffmpeg 或使用包含 ffmpeg 的环境。")
+        raise RuntimeError("未找到 FFmpeg。请安装 imageio-ffmpeg 或使用包含 ffmpeg 的环境。")
     return tool
 
 

@@ -25,6 +25,8 @@ scratch/
 *.json
 *.jsonl
 *.zip
+!downloads/branch-revival-cycles.zip
+!downloads/branch-revival.zip
 *.log
 .env*
 .DS_Store

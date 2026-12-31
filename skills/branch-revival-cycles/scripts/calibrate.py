@@ -72,8 +72,16 @@ def _beats(d):
     if not 7 <= land <= N - 36:
         raise ValueError("落枝时刻离片头或片尾太近，请保留开场空桌和后续生长时间。")
     near = int(np.clip(d["near"], land + 7, N - 29))
-    # The first group dodges the hand around plant time 96, then pauses at
-    # 121 as the fingers withdraw. The distant shoot follows on the return.
+    trigger = d.get("trigger")
+    if trigger is not None:
+        if not near < trigger <= N - 1 - 60:
+            raise ValueError("收指后请留出至少两秒，让枝叶完成生长和折返。")
+        # Reserve part of the remaining take for each leg of the crawl.
+        room = N - 1 - trigger
+        peek = trigger + max(13, round(0.27 * room))
+        far = trigger + round(0.55 * room)
+        settle = trigger + min(room - 7, round(0.84 * room))
+        return dict(land=land, near=near, trigger=int(trigger), peek=peek, far=far, settle=settle)
     closest = int(np.clip(d["closest"], near + 5, near + 40))
     leave = next((b for a, b in d["segments"] if a == near), near)
     peek = min(max(closest + 25, int(leave)), near + 60, N - 22)
@@ -82,26 +90,14 @@ def _beats(d):
     return dict(land=land, near=near, peek=peek, far=far, settle=settle)
 
 
-def _pinch(d, paper, tip, contact):
+def _pinch(d, paper, contact):
     from measure import UNIT, W, project
 
     first, land = int(d["first"]), int(d["land"])
     direction = -1 if d["right"] else 1
     trace = np.asarray(d["trace"], float) * (960 / W)
-    # The thin tip enters before the fingers. Continue the measured approach
-    # backwards only for this unobserved interval, starting outside the frame.
-    velocity = (trace[min(first + 3, land)] - trace[first]) / min(3, land - first)
-    distance = np.linalg.norm(tip - contact) * 1.55 + 55
-    distance += trace[first, 0] if direction > 0 else 960 - trace[first, 0]
-    speed = np.clip(velocity[0] * direction, 0, distance / 5)
-    lead = min(first, int(np.clip(round(distance / (speed + 27)), 5, 13)))
-    entry = first - lead
-    for i in range(1, lead + 1):
-        dx = speed * i + (distance - speed * lead) * (i / lead) ** 2
-        trace[first - i] = [
-            trace[first, 0] - direction * dx,
-            max(0, trace[first, 1] - i * np.clip(velocity[1], 0, 12)),
-        ]
+    # The source plate is untouched until the first measured grip.
+    entry = first
 
     # Estimate lift from vertical travel relative to the moving paper. Depth
     # and wrist roll are priors, while every observed grip pixel stays fixed.
@@ -113,7 +109,7 @@ def _pinch(d, paper, tip, contact):
         x, y = trace[i]
         rise = max(0, target[1] - y) * 110 / np.linalg.norm(b - a)
         lift = min(65.0, rise + 7 * min(1, (land - i) / (land - first)))
-        tilt = direction * 0.24 * lift
+        tilt = direction * 0.115 * lift
         keys[str(i)] = [float(x), float(y), float(lift), float(tilt)]
     keys[str(land)] = [*contact.tolist(), 0, 0]
     return entry, keys
@@ -142,7 +138,8 @@ def make_marks(d):
     # measure.pos is already relative to the hand side. Mirror only the
     # endpoint in paper coordinates, preserving clockwise corners for PnP.
     u, v = d["pos"]
-    end = min(0.935, u + 0.545)
+    reach = 0.545 if surface == "desk" else 0.50
+    end = min(0.935, u + reach)
     uv = [1 - end if right else end, max(0.21, v - 0.163)]
     tip = project(cv2.getPerspectiveTransform(UNIT, paper[land]), [uv])[0]
     support = range(N) if d["moving"] else [land]
@@ -160,5 +157,5 @@ def make_marks(d):
     if placed:
         marks.update(entry=0, contact=contact.tolist())
     else:
-        marks["entry"], marks["pinch"] = _pinch(d, paper, tip, contact)
+        marks["entry"], marks["pinch"] = _pinch(d, paper, contact)
     return marks

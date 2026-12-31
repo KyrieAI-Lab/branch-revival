@@ -13,6 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 TREE = ROOT / "scripts" / "tree.py"
 N = 283
+VERSION = "1.2.0"
 os.environ["OPENCV_IO_ENABLE_OPENEXR"] = "1"
 sys.dont_write_bytecode = True
 if hasattr(sys.stdout, "reconfigure"):
@@ -92,7 +93,13 @@ def do_blender(exe, work, actions):
     recent = []
     with (work / "blender.log").open("a", encoding="utf8") as diary:
         with sp.Popen(
-            cmd, stdout=sp.PIPE, stderr=sp.STDOUT, text=True, encoding="utf8", errors="replace", env=env
+            cmd,
+            stdout=sp.PIPE,
+            stderr=sp.STDOUT,
+            text=True,
+            encoding="utf8",
+            errors="replace",
+            env=env,
         ) as proc:
             for line in proc.stdout:
                 diary.write(line)
@@ -122,6 +129,22 @@ def parse_range(spec):
     return lo, hi
 
 
+def growth_mode(measurement, on_release):
+    """A missing second gesture never silently switches the animation mode."""
+    if measurement["rest"]:
+        return measurement
+    if on_release:
+        # Keep this option independent of any later movements in the frame.
+        land = measurement["land"]
+        return dict(measurement, near=land + 42, closest=land + 54, trigger=None, segments=[])
+    if not measurement["gesture"] or measurement["trigger"] is None:
+        raise ValueError(
+            "未识别到放下后第二次伸手收指。请核对手势是否完整。"
+            "只拍了放枝并希望松手即长叶时，可用 --on-release。"
+        )
+    return measurement
+
+
 def setup(a, work, source):
     import calibrate
     import compose
@@ -130,6 +153,8 @@ def setup(a, work, source):
     import movie
     import numpy as np
     import prepare
+    from gesture import opening_offset
+    from surface_lock import lock_contacts
 
     if not compose.EXR_CV:
         import OpenEXR
@@ -138,11 +163,28 @@ def setup(a, work, source):
             raise RuntimeError("缺少支持 EXR 的 OpenCV 或 OpenEXR 3.3 以上版本")
     cv2.setNumThreads(3)
     _, _, hdr = movie.probe(source)
-    if not np.isfinite(a.start) or a.start < 0 or not 25 <= a.elevation <= 90:
+    if not np.isfinite(a.start or 0) or (a.start or 0) < 0 or not 25 <= a.elevation <= 90:
         raise ValueError("检查起始时间或俯拍角度。")
     key = dict(
+        version=VERSION,
+        calibration=hashlib.sha256(
+            b"".join(
+                (TREE.parent / (name + ".py")).read_bytes()
+                for name in (
+                    "measure",
+                    "movie",
+                    "gesture",
+                    "prepare",
+                    "calibrate",
+                    "mat_track",
+                    "surface_flow",
+                    "surface_lock",
+                )
+            )
+        ).hexdigest(),
         video=digest(source),
         start=a.start,
+        on_release=a.on_release,
         side=a.side,
         rest=a.rest,
         surface=a.surface,
@@ -156,13 +198,22 @@ def setup(a, work, source):
     if pt.exists():
         old = json.loads(pt.read_text(encoding="utf8"))
         if old.get("input") != key:
-            raise ValueError("该工作目录对应另一条实拍或机位。请用空目录。")
+            raise ValueError("该工作目录对应另一版本、实拍或设置。请用空目录。")
         return old, hdr
-    frames = list(movie.stream(source, 640, hdr, round(a.start * 30), N))
-    if len(frames) != N:
+    start = round((a.start or 0) * 30)
+    auto = a.start is None and not a.rest
+    frames = list(movie.stream(source, 640, hdr, start, N + (60 if auto else 0)))
+    if len(frames) < N:
         raise ValueError("请留足 9.44 秒实拍，建议一口气拍 10 至 12 秒。")
-    d = measure.analyze(frames, a.side, a.rest, a.surface, a.elevation, a.span)
-    marks = calibrate.make_marks(d)
+    offset = opening_offset(frames, N) if auto else 0
+    frames = frames[offset : offset + N]
+    start += offset
+
+    def analyze(mode):
+        d = measure.analyze(frames, a.side, a.rest, mode, a.elevation, a.span)
+        return d, calibrate.make_marks(growth_mode(d, a.on_release))
+
+    d, marks = analyze(a.surface)
     try:
         cap = prepare.trajectory(marks)
         if cap["residual"] > 25:
@@ -171,8 +222,7 @@ def setup(a, work, source):
         if d["surface"] == "desk":
             raise
         log(stage="surface_rejected", reason=str(exc))
-        d = measure.analyze(frames, a.side, a.rest, "desk", a.elevation, a.span)
-        marks = calibrate.make_marks(d)
+        d, marks = analyze("desk")
         cap = prepare.trajectory(marks)
     if cap["residual"] > 28:
         raise ValueError("镜头透视变化太大。固定机位，重新拍摄。")
@@ -194,10 +244,16 @@ def setup(a, work, source):
     right = y[px & (xx > mid + 30)]
     light = a.light
     if light == "auto":
-        light = "left" if left.size and right.size and np.median(left) > np.median(right) + 5 else "right"
+        light = (
+            "left"
+            if left.size and right.size and np.median(left) > np.median(right) + 5
+            else "right"
+        )
     cap["light_side"] = -1 if light == "left" else 1
     cap.update(
         input=key,
+        start_frame=start,
+        grip=d["grip"],
         surface=d["surface"],
         warm=d["warm"],
         beats=marks["beats"],
@@ -206,13 +262,21 @@ def setup(a, work, source):
         approach=bool(d["gesture"]),
         exposure_gain=exposure_gain,
     )
+    if not a.rest and cap["show_frame"] < 1:
+        raise ValueError("镜头开头没有拍到空桌。请保留手从画外进入的几帧。")
+    if d["moving"]:
+        log(stage="tracking_surface")
+        lock_contacts(cap, movie.stream(source, 1280, hdr, start, N))
     prepare.dump(work / "marks.json", marks)
     prepare.dump(pt, cap)
     return cap, hdr
 
 
 def verify(work, tag, ids, a, pct):
-    signature = hashlib.sha256((work / "capture.json").read_bytes() + TREE.read_bytes()).hexdigest()
+    raw = (work / "capture.json").read_bytes()
+    cap = json.loads(raw)
+    trigger = cap["beats"].get("trigger")
+    signature = hashlib.sha256(raw + TREE.read_bytes()).hexdigest()
     found = []
     for j in ids:
         stem = work / tag / ("%03d" % j)
@@ -226,9 +290,13 @@ def verify(work, tag, ids, a, pct):
             or info["frame"] != j
             or info["samples"] != a.samples
             or info["pct"] != pct
+            or info["motion"] != cap["motion"][j]
             or info["geometry"]["vertices"] < 1
         ):
             raise RuntimeError("帧与当前场景或 Cycles 配置不一致 " + str(j))
+        dry = j <= trigger if trigger is not None else info["motion"] <= 52
+        if dry != (info["geometry"]["plant_groups"] == 0):
+            raise RuntimeError("枝叶可见性与手势时间不符 " + str(j))
         for ext, key in [(".exr", "sha256"), (".paper.exr", "paper_sha256")]:
             if digest(stem.with_suffix(ext)) != info[key]:
                 raise RuntimeError("EXR 完整性检查失败 " + str(j))
@@ -289,7 +357,7 @@ def finish(source, hdr, work, tag, cap, lo, hi, width, out, a):
         "+faststart",
         str(target),
     ]
-    reader = movie.stream(source, width, hdr, round(30 * a.start), hi + 1)
+    reader = movie.stream(source, width, hdr, cap["start_frame"], hi + 1)
     count = 0
     max_alpha = 0.0
     try:
@@ -348,13 +416,15 @@ def main():
     p.add_argument("--work", type=Path, required=True)
     p.add_argument("--output", type=Path)
     p.add_argument("--blender")
-    p.add_argument("--start", type=float, default=0.0)
+    p.add_argument("--start", type=float, help="手动指定原片起点（秒），覆盖自动选择")
     p.add_argument("--side", choices=("auto", "left", "right"), default="auto")
     p.add_argument("--light", choices=("auto", "left", "right"), default="auto")
     p.add_argument("--surface", choices=("auto", "desk"), default="auto")
     p.add_argument("--elevation", type=float, default=42.0)
     p.add_argument("--span", type=float)
-    p.add_argument("--rest", action="store_true")
+    style = p.add_mutually_exclusive_group()
+    style.add_argument("--rest", action="store_true")
+    style.add_argument("--on-release", action="store_true", help="仅拍了放枝时，允许松手后直接长叶")
     p.add_argument("--samples", type=int, default=24)
     p.add_argument("--preview", action="store_true")
     p.add_argument("--frames", default="0-282")
@@ -383,6 +453,8 @@ def main():
         stage="measured",
         surface=cap["surface"],
         beats=cap["beats"],
+        start_frame=cap["start_frame"],
+        tracked_steps=cap.get("tracked_steps", 0),
         entry=cap["show_frame"],
         moving=cap["moving"],
         second_hand=cap["approach"],
@@ -392,8 +464,6 @@ def main():
     if a.measure:
         log(status="measured_only")
         return
-    if not cap["approach"] and not a.rest:
-        log(warning="未检出第二次伸手，按落点时间自动安排躲闪。")
     first = max(lo, cap["show_frame"])
     if first > hi:
         raise ValueError("试渲区间内尚未进入画面。")
@@ -409,6 +479,9 @@ def main():
     rows = verify(work, tag, range(first, hi + 1), a, pct)
     count = finish(source, hdr, work, tag, cap, lo, hi, pct * 3840 // 100, out, a)
     report = dict(
+        version=VERSION,
+        start_frame=cap["start_frame"],
+        beats=cap["beats"],
         status="ready" if full else "proof",
         file=str(out),
         fps=30,

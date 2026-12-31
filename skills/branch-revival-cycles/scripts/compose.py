@@ -93,7 +93,9 @@ def handmatte(p, f, k, x0=0, y0=0):
     if maskfile.exists():
         mat = read(maskfile, cv2.IMREAD_GRAYSCALE)
         full = (
-            cv2.resize(mat, (round(960 * k), round(540 * k)), interpolation=cv2.INTER_LINEAR).astype("f")
+            cv2.resize(mat, (round(960 * k), round(540 * k)), interpolation=cv2.INTER_LINEAR).astype(
+                "f"
+            )
             / 255.0
         )
         return full[
@@ -152,6 +154,33 @@ def handmatte(p, f, k, x0=0, y0=0):
     return sat(blur(key, 0.55 * k))
 
 
+def finger_layers(hand, sample, xx, yy, right):
+    """Put the branch in front of the index and behind the near thumb."""
+    x, y = xx / 1.5, yy / 1.5
+    cx = 639 - x if right else x
+    dx = (sample["x"] - x) if right else (x - sample["x"])
+    dy = y - sample["y"]
+    t = np.float32(sample["span"])
+    xp, yp = np.asarray(sample["edge"], "f").T
+    line = np.interp(x, xp, yp).astype("f")
+    # A crease in the thumb can masquerade as another gap. The inner side
+    # of the thumb cannot drop a full pad thickness behind that crease.
+    cap = sample["y"] + sample["half_gap"] + 0.19 * np.minimum(0.0, dx)
+    line = mix(
+        line, np.minimum(line, np.maximum(cap, sample["y"] - 0.08 * t)), ss(0.16 * t, -0.24 * t, dx)
+    )
+    feather = max(1.1, 0.052 * t)
+    thumb = ss(-feather, feather, y - line)
+    zone = ss(-1.07 * t, -0.58 * t, dx) * ss(1.17 * t, 0.62 * t, dx)
+    zone = zone * ss(-1.56 * t, -0.9 * t, dy) * ss(t, 0.67 * t, dy)
+    # A book or a wooden surface can have the same hue as the hand.
+    edge = ss(sample["reach"] + 0.47 * t, sample["reach"] + 0.13 * t, cx)
+    front = mix(hand, thumb, zone * ss(0.42 * t, 0.15 * t, y - line)) * edge
+    front = np.maximum(front, hand * edge * ss(0.0, 1.6, dy) * ss(0.0, -0.45 * t, dx))
+    rear = hand * zone * ss(0.0, feather * 2.0, line - y)
+    return sat(front), rear
+
+
 def layered(im, rgba0, info, options):
     f = info["frame"]
     k = im.shape[1] / 960.0
@@ -180,7 +209,18 @@ def layered(im, rgba0, info, options):
     yy, xx = np.ogrid[:H, :W]
     xx = xx.astype("f") / k + x0
     yy = yy.astype("f") / k + y0
-    edge = ss(0.0, 29.0, np.minimum(xx - x0, x1 - xx)) * ss(0.0, 29.0, np.minimum(yy - y0, y1 - yy))
+    # Only taper artificial render borders. A real frame edge may intersect
+    # the wood and its contact shadow during the camera turn.
+    edge = ss(0.0, 29.0, np.minimum(xx - x0 + 32 * (x0 == 0), x1 - xx + 32 * (x1 == 960)))
+    edge = edge * ss(0.0, 29.0, np.minimum(yy - y0 + 32 * (y0 == 0), y1 - yy + 32 * (y1 == 540)))
+    rear = None
+    grip = cal.get("grip", {}).get(str(source_frame))
+    if (
+        grip
+        and not options.get("nohand")
+        and not (C / "mask" / ("%03d.png" % source_frame)).exists()
+    ):
+        hand, rear = finger_layers(hand, grip, xx, yy, cal["occlusion"] == "right")
     # A shadow catcher measures light transferred onto the paper. Estimate its
     # continuation a fraction of a photosite behind the real foreground edges.
     valid = 1.0 - ss(0.14, 0.94, alpha)
@@ -204,15 +244,19 @@ def layered(im, rgba0, info, options):
         )[:, :, None]
     if options.get("noshadow"):
         shade.fill(0)
+    if rear is not None:
+        shade *= (1.0 - np.maximum(rear, 0.52 * blur(hand, 9.0 * k)))[:, :, None]
     # Filmic response of the measured phone plate and the warm office white balance.
-    ambient = np.float32(np.interp(f, [0, 60, 135, 198, 246, 282], [1.0, 1.0, 0.989, 0.967, 0.961, 0.96]))
+    ambient = np.float32(
+        np.interp(f, [0, 60, 135, 198, 246, 282], [1.0, 1.0, 0.989, 0.967, 0.961, 0.96])
+    )
     m = np.maximum(0.008, film.max(axis=2))
     veg = ss(-0.017, 0.095, (film[:, :, 1] - 0.997 * film[:, :, 0]) / m)
     tint = np.float32([env("RED", 1.018), env("GREEN", 1.006), env("BLUE", 1.023)])
     hue = (
         film
         * (tint * env("GAIN", 2.02) * ambient * float(cal.get("exposure_gain", 1.0)))
-        * (1.0 + veg * env("LEAF", 0.24))[:, :, None]
+        * (1.0 + veg * env("LEAF", 0.49))[:, :, None]
     )
     del film, m
     on = float(np.interp(f, [14, 19, 21, 43, 46, 52], [0.0, 0.33, 1.0, 1.0, 0.6, 0.0]))
@@ -223,9 +267,13 @@ def layered(im, rgba0, info, options):
         if on > 0.001:
             near = blur(hand, 10.5 * k)
             tight = blur(hand, 2.42 * k)
-            hue *= 1.0 - (on * (0.51 * near + 0.31 * tight))[:, :, None] * np.float32([0.76, 0.91, 1.01])
+            if rear is not None:
+                near = sat(near + 0.44 * blur(rear, 7 * k))
+            hue *= 1.0 - (on * (0.28 * near + 0.34 * tight))[:, :, None] * np.float32(
+                [0.76, 0.91, 1.01]
+            )
             hue += np.float32([0.007, 0.002, 0.001]) * (near * on)[:, :, None]
-        elif 82 <= f <= 109:
+        elif cal.get("approach") and source_frame >= cal["beats"]["near"]:
             # The open hand intercepts only a soft fraction of the front fill light.
             hue *= 1.0 - (blur(hand, 15 * k) * 0.156)[:, :, None] * np.float32([0.6, 0.89, 1.0])
     else:
@@ -269,6 +317,9 @@ def layered(im, rgba0, info, options):
     if on > 0.001:
         touching = blur(alpha * (1.0 - hand), 3.65 * k) * hand
         result *= 1.0 - (0.25 * on * touching)[:, :, None]
+    if rear is not None:
+        shadow = (0.42 * blur(alpha, 2.9 * k) + 0.22 * blur(alpha, 6.6 * k)) * (1.0 - alpha) * rear
+        result *= 1.0 - shadow[:, :, None] * np.float32([0.84, 0.96, 1.0])
     if not options.get("nonoise"):
         rng = np.random.default_rng(source_frame + 91217)
         tex = blur(rng.standard_normal(size=(H, W), dtype=np.float32), max(0.4, 0.184 * k))

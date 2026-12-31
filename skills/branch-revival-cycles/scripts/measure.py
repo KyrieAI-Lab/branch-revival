@@ -1,7 +1,8 @@
-"""Read a real desk shot, measure the paper and pinch on a small proxy. No network."""
+"""Measure a supporting surface, the pinch and a second gesture on a small proxy."""
 
 import cv2
 import numpy as np
+from gesture import contraction, refine_grip
 
 W, H = 640, 360
 UNIT = np.float32([[0, 0], [1, 0], [1, 1], [0, 1]])
@@ -84,7 +85,9 @@ def find_paper(frame):
                 hs = q[3, 1] - q[0, 1], q[2, 1] - q[1, 1]
                 aspect = sum(ws) / sum(hs)
                 if not (
-                    0.56 < aspect < 5.0 and 0.39 < ws[0] / ws[1] < 1.17 and 0.47 < hs[0] / hs[1] < 1.92
+                    0.56 < aspect < 5.0
+                    and 0.39 < ws[0] / ws[1] < 1.17
+                    and 0.47 < hs[0] / hs[1] < 1.92
                 ):
                     continue
                 if min(ws) < W * 0.20 or min(hs) < H * 0.16:
@@ -131,13 +134,19 @@ def warm_skin(frame, still):
 
 
 def moving_skin(f, still):
-    b, g, r = cv2.split(f)
-    h, s, v = cv2.split(cv2.cvtColor(f, cv2.COLOR_BGR2HSV))
+    r = f[:, :, 2]
+    h = cv2.cvtColor(f, cv2.COLOR_BGR2HSV)[:, :, 0]
     cr = cv2.cvtColor(f, cv2.COLOR_BGR2YCrCb)[:, :, 1]
     y0 = cv2.cvtColor(still, cv2.COLOR_BGR2YCrCb)
     skin = skin_color(f) > 0
     # seed only using high confidence reddish finger cores
-    seed = skin & ((h < 9) | (h > 170)) & (cr > 148) & (r > 77) & (cv2.absdiff(f, still).max(axis=2) > 24)
+    seed = (
+        skin
+        & ((h < 9) | (h > 170))
+        & (cr > 148)
+        & (r > 77)
+        & (cv2.absdiff(f, still).max(axis=2) > 24)
+    )
     seed &= (cv2.subtract(cr, y0[:, :, 1]) > 5) | (cv2.subtract(r, still[:, :, 2]) > 32)
     op = cv2.morphologyEx(seed.astype("uint8"), cv2.MORPH_OPEN, np.ones((4, 4), "uint8"))
     n, labels, stats, _ = cv2.connectedComponentsWithStats(op, 8)
@@ -165,7 +174,11 @@ def measure_hand(frame, still, warm=False):
     skin = skin_color(frame)
     delta = np.max(cv2.absdiff(frame, still), axis=2)
     cr = cv2.cvtColor(frame, cv2.COLOR_BGR2YCrCb)[:, :, 1]
-    fg = warm_skin(frame, still) if warm else skin & np.uint8((delta > 22) | ((cr > 150) & (delta > 11)))
+    fg = (
+        warm_skin(frame, still)
+        if warm
+        else skin & np.uint8((delta > 22) | ((cr > 150) & (delta > 11)))
+    )
     fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, np.ones((3, 3), "uint8"))
     fg = cv2.morphologyEx(fg, cv2.MORPH_CLOSE, np.ones((7, 7) if warm else (5, 5), "uint8"))
     n, labels, stats, centroids = cv2.connectedComponentsWithStats(fg, 8)
@@ -259,7 +272,9 @@ def track_paper(frames, init):
     points = cv2.goodFeaturesToTrack(base, 185, 0.00007, 9, mask=roi, blockSize=5)
     if points is None or len(points) < 5:
         if np.mean(cv2.absdiff(still, frames[-1])) > 18:
-            raise ValueError("平面纹理不够且背景变化大，无法可靠跟踪。请固定手机或换成带纹理的表面。")
+            raise ValueError(
+                "平面纹理不够且背景变化大，无法可靠跟踪。请固定手机或换成带纹理的表面。"
+            )
         return static, False, 0
     points = points.reshape(-1, 2)
     tests = [np.mean(cv2.absdiff(still, f)[roi > 0]) for f in frames[::8]]
@@ -359,6 +374,10 @@ def analyze(frames, side="auto", rest=False, surface="auto", elevation=42.0, spa
         aspect = float(np.median(shape))
     sizes = []
     lr = []
+    masks = []
+    reaches = []
+    grip = {}
+    trigger = None
     pin = []
     pn2 = []
     warm = bool(np.mean(skin_color(still)[100:260, 140:500]) > 0.42)
@@ -374,15 +393,21 @@ def analyze(frames, side="auto", rest=False, surface="auto", elevation=42.0, spa
             ]
         )
         busy = bool(change > 0.18)
-    for k, f in enumerate(frames):
-        found = (moving_skin(f, still) if busy else measure_hand(f, still, warm)) if not rest else None
+    for f in frames:
+        found = (
+            (moving_skin(f, still) if busy else measure_hand(f, still, warm)) if not rest else None
+        )
+        masks.append(found[0] if found else None)
         if not found:
+            reaches.append(0)
             sizes.append(0)
             lr.append(False)
             pin.append([0, 0])
             pn2.append([0, 0])
             continue
         mask, left, area = found
+        columns = np.nonzero(mask)[1]
+        reaches.append(float(np.percentile(columns if left else W - 1 - columns, 99)))
         sizes.append(area)
         lr.append(left)
         pin.append(pinch(mask))
@@ -405,7 +430,9 @@ def analyze(frames, side="auto", rest=False, surface="auto", elevation=42.0, spa
             right = not bool(np.mean(lr[first : min(first + 18, last + 1)]) > 0.5)
         trace = np.array(pn2 if right else pin)
         valid = np.flatnonzero(sizes > 0)
-        trace = np.column_stack([np.interp(np.arange(len(frames)), valid, p) for p in trace[valid].T])
+        trace = np.column_stack(
+            [np.interp(np.arange(len(frames)), valid, p) for p in trace[valid].T]
+        )
         trace = cv2.GaussianBlur(trace.astype("f"), (1, 0), 1.12)
         if right:
             trace[:, 0] = W - 1 - trace[:, 0]
@@ -430,14 +457,15 @@ def analyze(frames, side="auto", rest=False, surface="auto", elevation=42.0, spa
         plateau = np.flatnonzero(score >= score.max() - 0.022)
         if len(plateau) > 1:
             land = first + int(np.rint(np.mean(plateau[:8])))
-        if land - first < 4:
+        first, land, grip = refine_grip(frames, still, masks, trace, first, last, land, right)
+        if land - first < 3:
             raise ValueError("请先留半秒空桌，手从画外捏着空气进入。")
         # A hand can relax and reopen without completely leaving the frame.
         # Find the first clear expansion after a local post-release minimum.
         after = [
             (a, b)
             for a, b in segments[1:]
-            if land + 9 < a < min(len(frames) - 55, land + 106)
+            if land + 9 < a < len(frames) - 55
             and np.max(sizes[a : b + 1]) >= max(700, 0.16 * sizes[land])
         ]
         stop = min(land + 80, segments[0][1])
@@ -458,6 +486,7 @@ def analyze(frames, side="auto", rest=False, surface="auto", elevation=42.0, spa
         if after:
             h1 = min(after[0][1], near + 40)
             closest = max(near + 5, near + int(np.argmax(sizes[near : h1 + 1])))
+            trigger = contraction(near, after[0][1], reaches, sizes)
     point = np.float32([W * (0.66 if right else 0.34), H * 0.64]) if rest else trace[land]
     if quad is not None:
         if mat_track is not None:
@@ -484,7 +513,9 @@ def analyze(frames, side="auto", rest=False, surface="auto", elevation=42.0, spa
         at = virtual_quad(point, right, span, 90.0 - elevation)
         area = np.float32([[80, 70], [560, 70], [610, 340], [30, 340]])
         tracked, moving, count = track_paper(frames, area)
-        quads = np.array([project(cv2.getPerspectiveTransform(tracked[land], p), at) for p in tracked])
+        quads = np.array(
+            [project(cv2.getPerspectiveTransform(tracked[land], p), at) for p in tracked]
+        )
         quad = quads[0]
         pos = project(cv2.getPerspectiveTransform(at, UNIT), [point])[0]
         if right:
@@ -503,6 +534,8 @@ def analyze(frames, side="auto", rest=False, surface="auto", elevation=42.0, spa
         "rest": rest,
         "segments": segments,
         "gesture": bool(after),
+        "trigger": trigger,
+        "grip": grip,
         "quad": quad,
         "quads": quads,
         "moving": moving,
